@@ -50,31 +50,67 @@ Settings.embed_model = HuggingFaceEmbedding(
 
 Settings.node_parser = SentenceSplitter(chunk_size=1024, chunk_overlap=150)
 
-# --- Bloco 2: Carregamento e Indexação dos Documentos ---
-
-try:
-    PERSIST_DIR = "./storage" # Pasta onde o índice será salvo
-
-    if not os.path.exists(PERSIST_DIR):
-        # Se a pasta de storage não existe, carrega os documentos e cria o índice
-        print("Criando novo índice a partir dos documentos...")
+# --- Bloco 2: Carregamento e Indexação (VERSÃO DE DEPURAÇÃO INTENSIVA) ---
+PERSIST_DIR = "./storage" # Pasta onde o índice será salvo
+if not os.path.exists(PERSIST_DIR):
+    try:
+        # Carrega os PDFs da pasta 'data', mas ainda não processa.
+        print("Carregando documentos da pasta 'data'...")
         documents = SimpleDirectoryReader("./data").load_data()
-        # Configura o "divisor de texto"
-        index = VectorStoreIndex.from_documents(documents)
-        # Salva o índice no disco
-        index.storage_context.persist(persist_dir=PERSIST_DIR)
-        print("Índice criado e salvo.")
-    else:
-        # Se a pasta já existe, apenas carrega o índice que está salvo nela
-        print("Carregando índice existente do disco...")
-        storage_context = StorageContext.from_defaults(persist_dir=PERSIST_DIR)
-        index = load_index_from_storage(storage_context)
-        print("Índice carregado com sucesso.")
+        print(f"Documentos carregados: {len(documents)} páginas encontradas.")
 
-except Exception as e:
-    print(f"\nErro ao carregar ou indexar os documentos: {e}")
-    print("Verifique se a pasta 'data' existe e contém arquivos PDF.")
-    sys.exit() # Encerra o script se não conseguir carregar os documentos
+        valid_documents = []
+        for i, doc in enumerate(documents):
+            try:
+                # 1. Filtro de Validade (o mesmo de antes)
+                if isinstance(doc.text, str) and doc.text.strip():
+                    # 2. Teste de Embedding Individual
+                    # Tentamos criar o embedding apenas para esta página.
+                    # Se falhar, saberemos exatamente qual é.
+                    Settings.embed_model.get_text_embedding(doc.text) 
+                    
+                    # Se passou nos testes, adicionamos à lista de documentos válidos
+                    valid_documents.append(doc)
+                else:
+                    # Esta parte é para a contagem de páginas ignoradas
+                    pass
+
+            except Exception as e:
+                # Se qualquer etapa falhar, o erro será capturado aqui!
+                file_name = doc.metadata.get('file_name', 'N/A')
+                page_label = doc.metadata.get('page_label', 'N/A')
+                print("\n" + "="*50)
+                print(f"ERRO CRÍTICO: Falha ao processar a página {page_label} do arquivo: {file_name}")
+                print(f"Tipo de Conteúdo: {type(doc.text)}")
+                print(f"Erro específico: {e}")
+                print("="*50 + "\n")
+                # Pula para a próxima página em vez de quebrar o programa
+                continue 
+
+        original_count = len(documents)
+        filtered_count = len(valid_documents)
+
+        if original_count > filtered_count:
+            print(f"AVISO: {original_count - filtered_count} páginas foram ignoradas ou falharam no processamento.")
+
+        if not valid_documents:
+            raise ValueError("Nenhum documento com texto válido foi encontrado.")
+
+        print("Criando o índice vetorial com as páginas válidas...")
+        index = VectorStoreIndex.from_documents(valid_documents)
+        index.storage_context.persist(persist_dir=PERSIST_DIR)
+        print("Índice criado e salvo com sucesso.")
+
+    except Exception as e:
+        print(f"\nErro no bloco de carregamento: {e}")
+        sys.exit()
+        
+else:
+    # Se a pasta já existe, apenas carrega o índice que está salvo nela
+    print("Carregando índice existente do disco...")
+    storage_context = StorageContext.from_defaults(persist_dir=PERSIST_DIR)
+    index = load_index_from_storage(storage_context)
+    print("Índice carregado com sucesso.")
 
 # --- Bloco 3: Inicialização do Chat com Interface Web ---
 
@@ -86,7 +122,7 @@ memory = ChatMemoryBuffer.from_defaults(token_limit=5000)
 chat_engine = index.as_chat_engine(
     chat_mode=ChatMode.CONTEXT,
     memory=memory,
-    system_prompt="Você é um assistente especialista nos documentos fornecidos. Responda as perguntas do usuário com base neles.",
+    system_prompt="Você é um assistente especialista nos documentos fornecidos. Os textos de alguns documentos estão em Inglês, Responda as perguntas do usuário com base em todos os documentos. Responda sempre em português.",
 )
 
 # Define a função que o Gradio vai chamar
